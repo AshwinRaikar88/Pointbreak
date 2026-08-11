@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 
 namespace Pointbreak.Tools
@@ -39,10 +40,17 @@ namespace Pointbreak.Tools
         private float _distance;
         private float _distanceTarget;
 
-        private Vector2 _lastMousePos;
-        private bool _enabled = true;
+        // Separate last-position tracking per drag mode - orbit and pan
+        // no longer stomp on each other's delta when both buttons overlap.
+        private Vector2 _lastOrbitMousePos;
+        private Vector2 _lastPanMousePos;
 
-        public bool Enabled { get => _enabled; set => _enabled = value; }
+        private Camera _camera;
+
+        private void Awake()
+        {
+            _camera = GetComponent<Camera>();
+        }
 
         private void Start()
         {
@@ -59,10 +67,11 @@ namespace Pointbreak.Tools
             _rollAngle = 0f;
         }
 
+        // No more manual `_enabled` bool + guard - disabling this component
+        // via the built-in `enabled` flag already stops Update() from
+        // being called at all, so Unity does the work for free.
         private void Update()
         {
-            if (!_enabled) return;
-
             HandleMouseInput();
             HandleKeyboardInput();
             SmoothApply();
@@ -74,33 +83,37 @@ namespace Pointbreak.Tools
             var mouse = Mouse.current;
             if (mouse == null) return;
 
+            // Don't orbit/pan/zoom the camera through UI (panels, windows, etc).
+            if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject())
+                return;
+
             Vector2 pos = mouse.position.ReadValue();
 
             // ORBIT (left drag)
-            if (mouse.leftButton.wasPressedThisFrame) _lastMousePos = pos;
+            if (mouse.leftButton.wasPressedThisFrame) _lastOrbitMousePos = pos;
 
             if (mouse.leftButton.isPressed)
             {
-                Vector2 delta = pos - _lastMousePos;
+                Vector2 delta = pos - _lastOrbitMousePos;
                 _yaw += delta.x * MouseOrbitSpeed;
                 _pitch -= delta.y * MouseOrbitSpeed;
                 _pitch = Mathf.Clamp(_pitch, -89f, 89f); // prevent flipping
-                _lastMousePos = pos;
+                _lastOrbitMousePos = pos;
             }
 
             // PAN (right / middle)
             if (mouse.rightButton.wasPressedThisFrame || mouse.middleButton.wasPressedThisFrame)
-                _lastMousePos = pos;
+                _lastPanMousePos = pos;
 
             if (mouse.rightButton.isPressed || mouse.middleButton.isPressed)
             {
-                Vector2 delta = pos - _lastMousePos;
+                Vector2 delta = pos - _lastPanMousePos;
                 float scale = _distanceTarget * PanSpeed;
                 Vector3 right = transform.right;
                 Vector3 up = transform.up;
                 _pivotTarget -= right * delta.x * scale;
                 _pivotTarget -= up    * delta.y * scale;
-                _lastMousePos = pos;
+                _lastPanMousePos = pos;
             }
 
             // ZOOM
@@ -148,7 +161,10 @@ namespace Pointbreak.Tools
         // ------------------------
         private void SmoothApply()
         {
-            float t = Damping > 0 ? Time.deltaTime * Damping : 1f;
+            // Frame-rate independent exponential smoothing. The old
+            // `Time.deltaTime * Damping` version could exceed 1 at low FPS
+            // or high Damping values and overshoot/oscillate.
+            float t = Damping > 0 ? 1f - Mathf.Exp(-Damping * Time.deltaTime) : 1f;
             _pivot = Vector3.Lerp(_pivot, _pivotTarget, t);
             _distance = Mathf.Lerp(_distance, _distanceTarget, t);
 
@@ -170,7 +186,7 @@ namespace Pointbreak.Tools
         {
             _pivotTarget = b.center;
             float size = b.extents.magnitude;
-            float fov = GetComponent<Camera>() != null ? GetComponent<Camera>().fieldOfView : Camera.main.fieldOfView;
+            float fov = _camera != null ? _camera.fieldOfView : Camera.main.fieldOfView;
             _distanceTarget = size / Mathf.Tan(fov * 0.5f * Mathf.Deg2Rad) * 1.2f;
         }
     }

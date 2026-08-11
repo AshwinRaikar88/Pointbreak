@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using UnityEngine;
 using Pointbreak.Core;
 
@@ -9,33 +8,39 @@ namespace Pointbreak.Core
     /// The GPU shader reads position, colour, and a per-point "visible" flag that is updated
     /// via a secondary ComputeBuffer.  No mesh is created — geometry is synthesised in the
     /// vertex shader as billboarded quads.
+    ///
+    /// COLMAP coordinate convention:  right-handed, Y-down, Z-forward
+    /// Unity coordinate convention:   left-handed,  Y-up,   Z-forward
+    ///
+    /// On Upload() every position has its Y component negated so the model
+    /// loads right-side up. The same flip is applied to the camera extrinsics
+    /// in PointCloudExporter so the exported files remain valid COLMAP data.
     /// </summary>
     [RequireComponent(typeof(MeshRenderer))]
     public class PointCloudRenderer : MonoBehaviour
     {
         [Header("Rendering")]
-        public Material PointMaterial;          // uses PointCloud.shader
+        public Material PointMaterial;
         [Range(0.001f, 1f)]
-        public float PointSize    = 0.055f;
-        public bool  AttenuateSize = true;      // shrink with distance
+        public float PointSize     = 1f;
+        public bool  AttenuateSize = true;
 
         // GPU buffers
         private ComputeBuffer _positionBuffer;
         private ComputeBuffer _colorBuffer;
-        private ComputeBuffer _visibleBuffer;   // uint per point: 1 = live, 0 = erased
+        private ComputeBuffer _visibleBuffer;
         private ComputeBuffer _argsBuffer;
 
         private int   _pointCount;
         private bool  _buffersReady;
 
-        private static readonly int PropPositions  = Shader.PropertyToID("_Positions");
-        private static readonly int PropColors     = Shader.PropertyToID("_Colors");
-        private static readonly int PropVisible    = Shader.PropertyToID("_Visible");
-        private static readonly int PropPointSize  = Shader.PropertyToID("_PointSize");
-        private static readonly int PropAttenuate  = Shader.PropertyToID("_Attenuate");
-        private static readonly int PropTRS        = Shader.PropertyToID("_TRS");
+        private static readonly int PropPositions = Shader.PropertyToID("_Positions");
+        private static readonly int PropColors    = Shader.PropertyToID("_Colors");
+        private static readonly int PropVisible   = Shader.PropertyToID("_Visible");
+        private static readonly int PropPointSize = Shader.PropertyToID("_PointSize");
+        private static readonly int PropAttenuate = Shader.PropertyToID("_Attenuate");
+        private static readonly int PropTRS       = Shader.PropertyToID("_TRS");
 
-        // Current cumulative transform applied via shader (avoids moving the data)
         private Matrix4x4 _trs = Matrix4x4.identity;
 
         // -----------------------------------------------------------------------
@@ -46,11 +51,23 @@ namespace Pointbreak.Core
             _pointCount = data.Positions.Length;
             if (_pointCount == 0) return;
 
-            // Position buffer (float3)
-            _positionBuffer = new ComputeBuffer(_pointCount, sizeof(float) * 3);
-            _positionBuffer.SetData(data.Positions);
+            // ---- Position buffer -------------------------------------------
+            // Flip Y to convert from COLMAP (Y-down) to Unity (Y-up).
+            // We write flipped positions into a temporary array so
+            // data.Positions stays in raw COLMAP space — the exporter reads
+            // it directly and applies its own coordinate handling.
+            var flippedPositions = new Vector3[_pointCount];
+            for (int i = 0; i < _pointCount; i++)
+                flippedPositions[i] = new Vector3(
+                     data.Positions[i].x,
+                    -data.Positions[i].y,   // Y-flip
+                     data.Positions[i].z
+                );
 
-            // Color buffer (RGBA32 packed as uint)
+            _positionBuffer = new ComputeBuffer(_pointCount, sizeof(float) * 3);
+            _positionBuffer.SetData(flippedPositions);
+
+            // ---- Colour buffer ---------------------------------------------
             uint[] packed = new uint[_pointCount];
             for (int i = 0; i < _pointCount; i++)
             {
@@ -60,42 +77,38 @@ namespace Pointbreak.Core
             _colorBuffer = new ComputeBuffer(_pointCount, sizeof(uint));
             _colorBuffer.SetData(packed);
 
-            // Visible buffer (uint, 1 = visible)
+            // ---- Visibility buffer -----------------------------------------
             uint[] vis = new uint[_pointCount];
             for (int i = 0; i < _pointCount; i++) vis[i] = data.Deleted[i] ? 0u : 1u;
             _visibleBuffer = new ComputeBuffer(_pointCount, sizeof(uint));
             _visibleBuffer.SetData(vis);
 
-            // Indirect draw args: 6 verts per quad (2 tris), instanceCount = pointCount
+            // ---- Indirect draw args ----------------------------------------
             uint[] args = new uint[] { 6, (uint)_pointCount, 0, 0, 0 };
-            _argsBuffer = new ComputeBuffer(1, args.Length * sizeof(uint),
-                                            ComputeBufferType.IndirectArguments);
+            _argsBuffer  = new ComputeBuffer(1, args.Length * sizeof(uint),
+                                             ComputeBufferType.IndirectArguments);
             _argsBuffer.SetData(args);
+
+            // ---- Reset point size to a visible default on every load --------
+            PointSize = 1f;
 
             _buffersReady = true;
             PushShaderProperties();
         }
 
-        /// <summary>
-        /// Incrementally marks a range of points as erased/restored on the GPU.
-        /// O(N) for the SetData call but avoids re-uploading positions/colours.
-        /// For targeted patches pass indices; a full refresh passes null for a bulk update.
-        /// </summary>
+        // -----------------------------------------------------------------------
         public void RefreshVisibility(PointCloudData data, int[] indices = null)
         {
             if (!_buffersReady) return;
 
             if (indices == null)
             {
-                // Full refresh
                 uint[] vis = new uint[_pointCount];
                 for (int i = 0; i < _pointCount; i++) vis[i] = data.Deleted[i] ? 0u : 1u;
                 _visibleBuffer.SetData(vis);
             }
             else
             {
-                // Partial — read back, patch, re-upload the minimal slice
-                // (For real production code you'd use a ComputeShader for this.)
                 uint[] vis = new uint[_pointCount];
                 _visibleBuffer.GetData(vis);
                 foreach (int idx in indices)
@@ -135,10 +148,8 @@ namespace Pointbreak.Core
         {
             if (!_buffersReady || PointMaterial == null) return;
 
-            // Update live properties each frame
             PointMaterial.SetFloat(PropPointSize, PointSize);
 
-            // DrawProceduralIndirect draws _pointCount billboard quads
             Graphics.DrawProceduralIndirect(
                 PointMaterial,
                 new Bounds(Vector3.zero, Vector3.one * 10000f),
@@ -155,7 +166,7 @@ namespace Pointbreak.Core
 
         public void Release()
         {
-            _buffersReady = false;
+            _buffersReady   = false;
             _positionBuffer?.Release(); _positionBuffer = null;
             _colorBuffer?.Release();    _colorBuffer    = null;
             _visibleBuffer?.Release();  _visibleBuffer  = null;

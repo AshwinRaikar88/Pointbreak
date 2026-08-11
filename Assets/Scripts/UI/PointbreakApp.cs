@@ -138,7 +138,7 @@ namespace Pointbreak.UI
             BrushToggle.onValueChanged.AddListener(v =>
             {
                 EraseTool.Mode = v ? EraseMode.Brush : EraseMode.None;
-                OrbitCamera.Enabled = !v;
+                // OrbitCamera.Enabled = !v;
             });
             SphereCropToggle.onValueChanged.AddListener(v =>
             {

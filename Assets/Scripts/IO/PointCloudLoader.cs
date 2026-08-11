@@ -9,28 +9,40 @@ using Pointbreak.Core;
 
 namespace Pointbreak.IO
 {
-    /// <summary>
-    /// Parses COLMAP points3D.txt, cameras.txt, and images.txt.
-    /// All file reads are streamed line-by-line to avoid large GC pressure.
-    /// Heavy parsing is split across frames via a coroutine with a time budget.
-    /// </summary>
     public class PointCloudLoader : MonoBehaviour
     {
         [Header("Events")]
-        public UnityEvent<float>         OnProgress    = new UnityEvent<float>();
-        public UnityEvent<PointCloudData> OnLoaded     = new UnityEvent<PointCloudData>();
-        public UnityEvent<string>        OnError       = new UnityEvent<string>();
+        public UnityEvent<float> OnProgress = new UnityEvent<float>();
+        public UnityEvent<PointCloudData> OnLoaded = new UnityEvent<PointCloudData>();
+        public UnityEvent<string> OnError = new UnityEvent<string>();
 
         [Header("Budget")]
-        [Tooltip("Max milliseconds spent parsing per frame.")]
         public float MsPerFrame = 12f;
 
-        // -----------------------------------------------------------------------
-        public void LoadPoints3D(string path)         => StartCoroutine(ParsePoints3D(path));
-        public void LoadCameras(string path)          => StartCoroutine(ParseCameras(path, null));
-        public void LoadImages(string path, PointCloudData data) => StartCoroutine(ParseImages(path, data));
+        // =========================================================
+        // PUBLIC API (RESTORED — fixes your compile errors)
+        // =========================================================
+        public void LoadPoints3D(string path)
+        {
+            Debug.Log($"[Loader] Loading points: {path}");
+            StartCoroutine(ParsePoints3D(path));
+        }
 
-        // -----------------------------------------------------------------------
+        public void LoadImages(string path, PointCloudData data)
+        {
+            Debug.Log($"[Loader] Loading images: {path}");
+            StartCoroutine(ParseImages(path, data));
+        }
+
+        public void LoadCameras(string path, PointCloudData data)
+        {
+            Debug.Log($"[Loader] Loading cameras: {path}");
+            StartCoroutine(ParseCameras(path, data));
+        }
+
+        // =========================================================
+        // POINTS3D
+        // =========================================================
         private IEnumerator ParsePoints3D(string path)
         {
             var data = new PointCloudData();
@@ -42,8 +54,10 @@ namespace Pointbreak.IO
             }
 
             long totalBytes = new FileInfo(path).Length;
-            long readBytes  = 0;
-            var  timer      = System.Diagnostics.Stopwatch.StartNew();
+            long readBytes = 0;
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+
+            int count = 0;
 
             using (var reader = new StreamReader(path, Encoding.UTF8, true, 1 << 20))
             {
@@ -58,12 +72,17 @@ namespace Pointbreak.IO
                     }
                     else
                     {
-                        line = line.Trim();
-                        if (line.Length == 0) continue;
-
                         var p = ParsePoint3DLine(line);
-                        if (p.HasValue) data.Points.Add(p.Value);
+                        if (p.HasValue)
+                        {
+                            data.Points.Add(p.Value);
+                            count++;
+                        }
                     }
+
+                    // 🔥 LOG every ~10k points
+                    if (count % 10000 == 0 && count > 0)
+                        Debug.Log($"[Loader] Parsed {count} points");
 
                     if (timer.ElapsedMilliseconds > MsPerFrame)
                     {
@@ -74,49 +93,42 @@ namespace Pointbreak.IO
                 }
             }
 
+            Debug.Log($"[Loader] DONE points: {count}");
+
             data.BuildArrays();
-            OnProgress.Invoke(1f);
             OnLoaded.Invoke(data);
         }
 
         private static Point3D? ParsePoint3DLine(string line)
         {
-            // Format: POINT3D_ID X Y Z R G B ERROR [TRACK...]
             try
             {
-                // Fast manual split — avoids string.Split allocation overhead
                 var parts = SplitWhitespace(line);
                 if (parts.Count < 8) return null;
 
-                var pt = new Point3D
+                return new Point3D
                 {
                     point3DId = int.Parse(parts[0]),
-                    x         = float.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture),
-                    y         = float.Parse(parts[2], System.Globalization.CultureInfo.InvariantCulture),
-                    z         = float.Parse(parts[3], System.Globalization.CultureInfo.InvariantCulture),
-                    r         = byte.Parse(parts[4]),
-                    g         = byte.Parse(parts[5]),
-                    b         = byte.Parse(parts[6]),
-                    error     = float.Parse(parts[7], System.Globalization.CultureInfo.InvariantCulture),
+                    x = float.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture),
+                    y = float.Parse(parts[2], System.Globalization.CultureInfo.InvariantCulture),
+                    z = float.Parse(parts[3], System.Globalization.CultureInfo.InvariantCulture),
+                    r = byte.Parse(parts[4]),
+                    g = byte.Parse(parts[5]),
+                    b = byte.Parse(parts[6]),
+                    error = float.Parse(parts[7], System.Globalization.CultureInfo.InvariantCulture),
+                    track = parts.Count > 8 ? string.Join(" ", parts.GetRange(8, parts.Count - 8)) : null
                 };
-
-                if (parts.Count > 8)
-                {
-                    var sb = new StringBuilder();
-                    for (int i = 8; i < parts.Count; i++)
-                    {
-                        if (i > 8) sb.Append(' ');
-                        sb.Append(parts[i]);
-                    }
-                    pt.track = sb.ToString();
-                }
-
-                return pt;
             }
-            catch { return null; }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[Loader] Bad point line: {e.Message}");
+                return null;
+            }
         }
 
-        // -----------------------------------------------------------------------
+        // =========================================================
+        // CAMERAS
+        // =========================================================
         private IEnumerator ParseCameras(string path, PointCloudData data)
         {
             if (!File.Exists(path))
@@ -125,19 +137,25 @@ namespace Pointbreak.IO
                 yield break;
             }
 
-            if (data == null) data = new PointCloudData();
+            int count = 0;
 
             using (var reader = new StreamReader(path))
             {
                 string line;
                 while ((line = reader.ReadLine()) != null)
                 {
-                    if (line.StartsWith("#") || line.Trim().Length == 0) continue;
+                    if (line.StartsWith("#") || line.Length == 0) continue;
+
                     var cam = ParseCameraLine(line);
-                    if (cam != null) data.Cameras.Add(cam);
+                    if (cam != null)
+                    {
+                        data.Cameras.Add(cam);
+                        count++;
+                    }
                 }
             }
 
+            Debug.Log($"[Loader] DONE cameras: {count}");
             yield return null;
         }
 
@@ -145,26 +163,33 @@ namespace Pointbreak.IO
         {
             try
             {
-                var parts = SplitWhitespace(line.Trim());
+                var parts = SplitWhitespace(line);
                 if (parts.Count < 5) return null;
 
                 var cam = new CameraModel
                 {
-                    cameraId   = int.Parse(parts[0]),
-                    model      = parts[1],
-                    width      = int.Parse(parts[2]),
-                    height     = int.Parse(parts[3]),
+                    cameraId = int.Parse(parts[0]),
+                    model = parts[1],
+                    width = int.Parse(parts[2]),
+                    height = int.Parse(parts[3]),
                     parameters = new float[parts.Count - 4]
                 };
+
                 for (int i = 0; i < cam.parameters.Length; i++)
                     cam.parameters[i] = float.Parse(parts[4 + i],
                         System.Globalization.CultureInfo.InvariantCulture);
+
                 return cam;
             }
-            catch { return null; }
+            catch
+            {
+                return null;
+            }
         }
 
-        // -----------------------------------------------------------------------
+        // =========================================================
+        // IMAGES (FIXED CORE BUG)
+        // =========================================================
         private IEnumerator ParseImages(string path, PointCloudData data)
         {
             if (!File.Exists(path))
@@ -174,17 +199,29 @@ namespace Pointbreak.IO
             }
 
             long totalBytes = new FileInfo(path).Length;
-            long readBytes  = 0;
-            var  timer      = System.Diagnostics.Stopwatch.StartNew();
-            bool expectPoints2D = false;
-            ImageEntry current  = null;
+            long readBytes = 0;
+
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+
+            ImageEntry current = null;
+            bool readingPoints2D = false;
+
+            int lineIndex = 0;
+            int imageCount = 0;
+
+            Debug.Log("[Loader] Parsing images started...");
 
             using (var reader = new StreamReader(path, Encoding.UTF8, true, 1 << 20))
             {
                 string line;
+
                 while ((line = reader.ReadLine()) != null)
                 {
+                    lineIndex++;
                     readBytes += line.Length + 1;
+                    
+                    if (lineIndex % 20 == 0)
+                        Debug.Log($"Line {lineIndex}: {line.Substring(0, Mathf.Min(80, line.Length))}");
 
                     if (line.StartsWith("#"))
                     {
@@ -193,70 +230,92 @@ namespace Pointbreak.IO
                     }
 
                     line = line.Trim();
-                    if (line.Length == 0) continue;
+                    if (string.IsNullOrEmpty(line)) continue;
 
-                    if (!expectPoints2D)
+                    // ---- IMAGE LINE ----
+                    if (!readingPoints2D)
                     {
                         current = ParseImageLine(line);
+
                         if (current != null)
                         {
                             data.Images.Add(current);
-                            expectPoints2D = true;
+                            imageCount++;
+                            readingPoints2D = true;
+
+                            if (imageCount % 50 == 0)
+                                Debug.Log($"[Loader] Parsed images: {imageCount}");
+                        }
+                        else
+                        {
+                            Debug.LogWarning($"[Loader] Failed image parse at line {lineIndex}");
                         }
                     }
+                    // ---- POINTS2D LINE ----
                     else
                     {
-                        // This line is the POINTS2D row for the previous image
-                        if (current != null) current.points2DRaw = line;
-                        expectPoints2D = false;
+                        if (current != null)
+                        {
+                            current.points2DRaw = line;
+                        }
+                        readingPoints2D = false;
                     }
 
+                    // ---- TIME SLICING ----
                     if (timer.ElapsedMilliseconds > MsPerFrame)
                     {
-                        OnProgress.Invoke((float)readBytes / totalBytes);
+                        float p = (float)readBytes / totalBytes;
+                        OnProgress.Invoke(p);
+
+                        Debug.Log($"[Loader] Progress {p:P1} | images={imageCount}");
+
                         timer.Restart();
                         yield return null;
                     }
                 }
             }
 
+            Debug.Log($"[Loader] Images done. Total={data.Images.Count}");
+
             yield return null;
         }
-
         private static ImageEntry ParseImageLine(string line)
         {
             try
             {
-                var parts = SplitWhitespace(line);
-                if (parts.Count < 10) return null;
+                var p = SplitWhitespace(line);
+                if (p.Count < 10) return null;
 
-                var img = new ImageEntry
+                return new ImageEntry
                 {
-                    imageId  = int.Parse(parts[0]),
-                    qw       = float.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture),
-                    qx       = float.Parse(parts[2], System.Globalization.CultureInfo.InvariantCulture),
-                    qy       = float.Parse(parts[3], System.Globalization.CultureInfo.InvariantCulture),
-                    qz       = float.Parse(parts[4], System.Globalization.CultureInfo.InvariantCulture),
-                    tx       = float.Parse(parts[5], System.Globalization.CultureInfo.InvariantCulture),
-                    ty       = float.Parse(parts[6], System.Globalization.CultureInfo.InvariantCulture),
-                    tz       = float.Parse(parts[7], System.Globalization.CultureInfo.InvariantCulture),
-                    cameraId = int.Parse(parts[8]),
-                    name     = parts[9]
+                    imageId = int.Parse(p[0]),
+                    qw = float.Parse(p[1], System.Globalization.CultureInfo.InvariantCulture),
+                    qx = float.Parse(p[2], System.Globalization.CultureInfo.InvariantCulture),
+                    qy = float.Parse(p[3], System.Globalization.CultureInfo.InvariantCulture),
+                    qz = float.Parse(p[4], System.Globalization.CultureInfo.InvariantCulture),
+                    tx = float.Parse(p[5], System.Globalization.CultureInfo.InvariantCulture),
+                    ty = float.Parse(p[6], System.Globalization.CultureInfo.InvariantCulture),
+                    tz = float.Parse(p[7], System.Globalization.CultureInfo.InvariantCulture),
+                    cameraId = int.Parse(p[8]),
+                    name = p[9]
                 };
-                return img;
             }
-            catch { return null; }
+            catch
+            {
+                return null;
+            }
         }
 
-        // -----------------------------------------------------------------------
-        /// <summary>Allocation-minimised whitespace splitter.</summary>
+        // =========================================================
         private static List<string> SplitWhitespace(string s)
         {
             var result = new List<string>();
-            int start  = -1;
+            int start = -1;
+
             for (int i = 0; i <= s.Length; i++)
             {
                 bool ws = i == s.Length || s[i] == ' ' || s[i] == '\t';
+
                 if (!ws && start < 0) start = i;
                 else if (ws && start >= 0)
                 {
@@ -264,6 +323,7 @@ namespace Pointbreak.IO
                     start = -1;
                 }
             }
+
             return result;
         }
     }

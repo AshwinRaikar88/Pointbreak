@@ -132,6 +132,31 @@ namespace Pointbreak.Tools
             UpdateBrushUI(mousePos);
         }
 
+        // private void ProcessBrushAt(Vector2 screenPos)
+        // {
+        //     if (_data == null || _data.Positions == null) return;
+
+        //     Matrix4x4 trs = TransformTool != null ? TransformTool.CurrentTRS : Matrix4x4.identity;
+        //     float r2 = BrushRadius * BrushRadius;
+
+        //     for (int i = 0; i < _data.Positions.Length; i++)
+        //     {
+        //         if (_data.Deleted[i] || _strokeBuffer.Contains(i)) continue;
+
+        //         Vector3 worldPos = trs.MultiplyPoint3x4(_data.Positions[i]);
+        //         Vector3 sp       = MainCamera.WorldToScreenPoint(worldPos);
+        //         if (sp.z < 0) continue;
+
+        //         float dx = sp.x - screenPos.x;
+        //         float dy = sp.y - screenPos.y;
+        //         if (dx * dx + dy * dy <= r2)
+        //             _strokeBuffer.Add(i);
+        //     }
+
+        //     foreach (int idx in _strokeBuffer) _data.Deleted[idx] = true;
+        //     Renderer.RefreshVisibility(_data);
+        // }
+
         private void ProcessBrushAt(Vector2 screenPos)
         {
             if (_data == null || _data.Positions == null) return;
@@ -143,7 +168,11 @@ namespace Pointbreak.Tools
             {
                 if (_data.Deleted[i] || _strokeBuffer.Contains(i)) continue;
 
-                Vector3 worldPos = trs.MultiplyPoint3x4(_data.Positions[i]);
+                // 🔥 FIX: flip Y to match renderer space
+                Vector3 pos = _data.Positions[i];
+                pos.y = -pos.y;
+
+                Vector3 worldPos = trs.MultiplyPoint3x4(pos);
                 Vector3 sp       = MainCamera.WorldToScreenPoint(worldPos);
                 if (sp.z < 0) continue;
 
